@@ -21,7 +21,6 @@
  * questions.
  */
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -34,6 +33,10 @@ import java.text.MessageFormat;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.ResourceBundle;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.logging.Level;
 import java.util.logging.Logger;
 import java.util.regex.Matcher;
@@ -94,21 +97,6 @@ public class UITesting {
                 }
             }
         });
-        Thread runner = new Thread(() -> {
-            try {
-                JavaShellToolBuilder.builder()
-                        .in(input, setUserInput ? input : null)
-                        .out(outS)
-                        .err(outS)
-                        .promptCapture(true)
-                        .persistence(new HashMap<>())
-                        .locale(Locale.US)
-                        .run("--no-startup",
-                             "--execution", Presets.TEST_DEFAULT_EXECUTION);
-            } catch (Exception ex) {
-                throw new IllegalStateException(ex);
-            }
-        });
 
         Writer inputSink = new OutputStreamWriter(input.createOutput(), StandardCharsets.UTF_8) {
             boolean closed = false;
@@ -125,24 +113,67 @@ public class UITesting {
                 closed = true;
             }
         };
-
-        runner.start();
-
-        try {
-            Class<?> jshellToolClass = Class.forName("jdk.internal.jshell.tool.JShellTool");
-            Field promptField = jshellToolClass.getDeclaredField("PROMPT");
-            promptField.setAccessible(true);
-            promptField.set(null, PROMPT);
-            Field continuationPromptField = jshellToolClass.getDeclaredField("CONTINUATION_PROMPT");
-            continuationPromptField.setAccessible(true);
-            continuationPromptField.set(null, CONTINUATION_PROMPT);
-            waitOutput(out, PROMPT);
-            test.test(inputSink, out);
-        } finally {
-            inputSink.write(INTERRUPT + INTERRUPT + "/exit\n");
-
-            runner.join();
+        final Future<Void> jshellToolCompletion;
+        try (ExecutorService executor = Executors.newSingleThreadExecutor()) {
+            // start the jshell tool
+            jshellToolCompletion = executor.submit(new Callable<Void>() {
+                @Override
+                public Void call() throws Exception {
+                    JavaShellToolBuilder.builder()
+                            .in(input, setUserInput ? input : null)
+                            .out(outS)
+                            .err(outS)
+                            .promptCapture(true)
+                            .persistence(new HashMap<>())
+                            .locale(Locale.US)
+                            .run("--no-startup",
+                                    "--execution", Presets.TEST_DEFAULT_EXECUTION);
+                    return null;
+                }
+            });
+            // run the test
+            Exception testFailure = null;
+            try {
+                doRunTest(test, inputSink, out);
+            } catch (Exception e) {
+                testFailure = e;
+            } finally {
+                // shutdown the tool
+                try {
+                    inputSink.write(INTERRUPT + INTERRUPT + "/exit\n");
+                    // wait for the jshell tool to complete execution
+                    jshellToolCompletion.get();
+                } catch (Exception e) {
+                    if (testFailure == null) {
+                        // there was no failure in the "test" itself,
+                        // so just propagate this exception that happened
+                        // in the jshell tool execution or in this finally block.
+                        throw e;
+                    }
+                    // there was a test failure in addition to the exception that happened
+                    // in the jshell tool execution or in this finally block. Propagate the
+                    // the test failure and include this additional exception as a
+                    // suppressed exception.
+                    if (testFailure != e) {
+                        testFailure.addSuppressed(e);
+                    }
+                    throw testFailure;
+                }
+            }
         }
+    }
+
+    private void doRunTest(final UITest test, final Writer inputSink, final StringBuilder out)
+            throws Exception {
+        Class<?> jshellToolClass = Class.forName("jdk.internal.jshell.tool.JShellTool");
+        Field promptField = jshellToolClass.getDeclaredField("PROMPT");
+        promptField.setAccessible(true);
+        promptField.set(null, PROMPT);
+        Field continuationPromptField = jshellToolClass.getDeclaredField("CONTINUATION_PROMPT");
+        continuationPromptField.setAccessible(true);
+        continuationPromptField.set(null, CONTINUATION_PROMPT);
+        waitOutput(out, PROMPT);
+        test.test(inputSink, out);
     }
 
     protected interface UITest {
