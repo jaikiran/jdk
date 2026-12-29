@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2017, Oracle and/or its affiliates. All rights reserved.
+ * Copyright (c) 2017, 2026, Oracle and/or its affiliates. All rights reserved.
  * DO NOT ALTER OR REMOVE COPYRIGHT NOTICES OR THIS FILE HEADER.
  *
  * This code is free software; you can redistribute it and/or modify it
@@ -29,11 +29,13 @@ package jdk.internal.jshell.tool;
  */
 public abstract class ConsoleIOContextTestSupport {
 
-    public static ConsoleIOContextTestSupport IMPL;
+    public static volatile ConsoleIOContextTestSupport IMPL;
 
     public static void willComputeCompletion() {
-        if (IMPL != null)
-            IMPL.willComputeCompletionCallback();
+        final ConsoleIOContextTestSupport cioCtx = IMPL;
+        if (cioCtx != null) {
+            cioCtx.willComputeCompletionCallback();
+        }
     }
 
     protected abstract void willComputeCompletionCallback();
